@@ -1,0 +1,676 @@
+import React, { useState, useEffect, createContext, useContext, useCallback } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, signOut } from 'firebase/auth';
+import { getFirestore, doc, getDoc, setDoc, onSnapshot, collection, query, where, getDocs } from 'firebase/firestore';
+// Removing direct import of html5-qrcode as it caused a build error.
+// The library will be loaded dynamically via CDN.
+import { Loader2, QrCode, LogOut, CheckCircle, Award, Frown, Users, User, ArrowRight, Info } from 'lucide-react';
+
+// --- Firebase Context ---
+const FirebaseContext = createContext(null);
+
+const FirebaseProvider = ({ children }) => {
+  const [app, setApp] = useState(null);
+  const [db, setDb] = useState(null);
+  const [auth, setAuth] = useState(null);
+  const [user, setUser] = useState(null);
+  const [isAuthReady, setIsAuthReady] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    try {
+      // Global variables provided by the Canvas environment
+      const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+      const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+      const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+      if (!app) {
+        const firebaseApp = initializeApp(firebaseConfig);
+        setApp(firebaseApp);
+        const firestoreDb = getFirestore(firebaseApp);
+        setDb(firestoreDb);
+        const firebaseAuth = getAuth(firebaseApp);
+        setAuth(firebaseAuth);
+
+        onAuthStateChanged(firebaseAuth, async (currentUser) => {
+          if (currentUser) {
+            setUser(currentUser);
+          } else {
+            // Sign in with custom token or anonymously if no token
+            if (initialAuthToken) {
+              try {
+                await signInWithCustomToken(firebaseAuth, initialAuthToken);
+              } catch (e) {
+                console.error("Error signing in with custom token:", e);
+                setError("Authentication failed. Please try again.");
+                await signInAnonymously(firebaseAuth); // Fallback to anonymous
+              }
+            } else {
+              await signInAnonymously(firebaseAuth);
+            }
+          }
+          setIsAuthReady(true);
+          setLoading(false);
+        });
+      }
+    } catch (e) {
+      console.error("Firebase initialization error:", e);
+      setError("Failed to initialize the application.");
+      setLoading(false);
+    }
+  }, [app]); // Only run once on mount
+
+  return (
+    <FirebaseContext.Provider value={{ app, db, auth, user, isAuthReady, loading, error }}>
+      {children}
+    </FirebaseContext.Provider>
+  );
+};
+
+const useFirebase = () => useContext(FirebaseContext);
+
+// --- Message Box Component ---
+const MessageBox = ({ message, type = 'info', onClose, title = 'Notification' }) => {
+  if (!message) return null;
+
+  const bgColor = type === 'error' ? 'bg-red-500' : type === 'success' ? 'bg-green-500' : type === 'info' ? 'bg-blue-500' : 'bg-gray-500';
+  const icon = type === 'error' ? <Frown className="h-6 w-6 mr-2" /> : type === 'success' ? <CheckCircle className="h-6 w-6 mr-2" /> : <Info className="h-6 w-6 mr-2" />;
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+      <div className={`${bgColor} text-white p-6 rounded-xl shadow-lg max-w-sm w-full animate-fade-in-up`}>
+        <h3 className="text-xl font-bold mb-3 flex items-center">
+          {icon} {title}
+        </h3>
+        <p className="mb-4">{message}</p>
+        <button
+          onClick={onClose}
+          className="w-full bg-white text-gray-800 py-2 px-4 rounded-lg font-semibold hover:bg-gray-100 transition-colors"
+        >
+          OK
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// --- QR Scanner Component ---
+const QrCodeReader = ({ onResult, onError }) => {
+  const qrCodeScannerId = "qr-code-reader";
+  const [scannerLoading, setScannerLoading] = useState(true);
+  const [scannerError, setScannerError] = useState(null);
+  const [html5QrcodeScannerInstance, setHtml5QrcodeScannerInstance] = useState(null);
+
+
+  useEffect(() => {
+    // Dynamically load the html5-qrcode script if it's not already available
+    if (typeof Html5QrcodeScanner === 'undefined') {
+      const script = document.createElement('script');
+      script.src = "https://unpkg.com/html5-qrcode/minified/html5-qrcode.min.js";
+      script.async = true;
+      script.onload = () => {
+        setScannerLoading(false);
+        initializeScanner();
+      };
+      script.onerror = () => {
+        setScannerError("Failed to load QR code scanner script.");
+        setScannerLoading(false);
+        onError(new Error("QR code scanner script failed to load."));
+      };
+      document.head.appendChild(script);
+    } else {
+      setScannerLoading(false);
+      initializeScanner();
+    }
+
+    const initializeScanner = () => {
+      if (typeof Html5QrcodeScanner !== 'undefined' && !html5QrcodeScannerInstance) {
+        try {
+          const scanner = new Html5QrcodeScanner(
+            qrCodeScannerId,
+            { fps: 10, qrbox: { width: 250, height: 250 } },
+            false
+          );
+          scanner.render(onResult, onError);
+          setHtml5QrcodeScannerInstance(scanner);
+        } catch (e) {
+          console.error("Failed to initialize Html5QrcodeScanner:", e);
+          setScannerError("QR code scanner could not be initialized.");
+          onError(new Error("QR code scanner could not be initialized."));
+        }
+      }
+    };
+
+
+    return () => {
+      // Clean up the scanner when component unmounts
+      if (html5QrcodeScannerInstance) {
+        try {
+          html5QrcodeScannerInstance.clear().catch(error => {
+            console.error("Failed to clear html5QrcodeScanner. ", error);
+          });
+        } catch (e) {
+          console.error("Error clearing scanner:", e);
+        }
+      }
+    };
+  }, [onResult, onError, html5QrcodeScannerInstance]); // Add html5QrcodeScannerInstance to dependencies
+
+  if (scannerLoading) {
+    return (
+      <div className="flex flex-col items-center justify-center p-4">
+        <Loader2 className="h-8 w-8 animate-spin text-gray-500" />
+        <p className="mt-2 text-gray-600">Loading scanner...</p>
+      </div>
+    );
+  }
+
+  if (scannerError) {
+    return (
+      <div className="flex flex-col items-center justify-center p-4 text-red-600">
+        <Frown className="h-8 w-8" />
+        <p className="mt-2 text-center">{scannerError}</p>
+      </div>
+    );
+  }
+
+  return <div id={qrCodeScannerId} className="w-full h-auto max-w-lg mx-auto bg-gray-100 rounded-xl shadow-inner p-2"></div>;
+};
+
+// --- App Components ---
+const AuthScreen = ({ onLogin }) => {
+  const [loading, setLoading] = useState(false);
+  const [showLoginQrScanner, setShowLoginQrScanner] = useState(false);
+  const [loginQrScanned, setLoginQrScanned] = useState(false); // New state to track if login QR is scanned
+  const { auth, isAuthReady, user, error: firebaseError } = useFirebase();
+  const [message, setMessage] = useState(null);
+
+  // Auto-login if already authenticated AND login QR was previously scanned (or not required)
+  useEffect(() => {
+    if (isAuthReady && user && loginQrScanned) { // Only auto-login if login QR is "verified"
+      onLogin();
+    }
+    // Also, if auth is ready and user exists, but loginQrScanned is false,
+    // it implies user needs to scan the login QR first.
+  }, [isAuthReady, user, loginQrScanned, onLogin]);
+
+  const handleLoginQrScanSuccess = useCallback(async (decodedText, decodedResult) => {
+    setMessage(null);
+    if (decodedText === "MULEARN_ONAM_LOGIN_QR") {
+      setLoginQrScanned(true); // Mark login QR as scanned
+      setShowLoginQrScanner(false); // Hide scanner
+      setMessage({ type: 'success', title: 'Success!', text: 'Login QR scanned! Getting you ready for the hunt.' });
+      // Now, proceed with Firebase authentication
+      await new Promise(resolve => {
+        if (isAuthReady) {
+          resolve();
+        } else {
+          const unsubscribe = onAuthStateChanged(auth, (u) => {
+            if (u) {
+              unsubscribe();
+              resolve();
+            }
+          });
+        }
+      });
+      onLogin(); // Proceed to team selection
+    } else {
+      setMessage({ type: 'error', text: "Incorrect QR. Please scan the official MuLearn Onam Login QR." });
+    }
+  }, [isAuthReady, auth, onLogin]);
+
+  const handleLoginQrScanError = useCallback((error) => {
+    //setMessage({ type: 'error', text: `QR Scan Error: ${error.message}` });
+    console.warn("Login QR Scan Error:", error);
+  }, []);
+
+  const handleStartScan = () => {
+    setShowLoginQrScanner(true);
+    setMessage(null);
+  };
+
+  return (
+    <div className="flex flex-col items-center justify-center min-h-screen bg-gradient-to-br from-green-400 to-yellow-500 p-4 text-white font-inter">
+      <div className="bg-white text-gray-800 p-8 rounded-2xl shadow-2xl text-center max-w-md w-full animate-fade-in-down">
+        <h1 className="text-4xl font-extrabold mb-4 text-green-700">MuLearn Onam Hunt</h1>
+        <p className="text-lg mb-6">Welcome to the QR Code Treasure Hunt!</p>
+
+        {!loginQrScanned && !showLoginQrScanner && (
+          <button
+            onClick={handleStartScan}
+            disabled={loading || !isAuthReady}
+            className="relative inline-flex items-center justify-center p-0.5 mb-2 me-2 overflow-hidden text-sm font-medium text-gray-900 rounded-lg group bg-gradient-to-br from-green-400 to-green-600 group-hover:from-green-400 group-hover:to-green-600 hover:text-white dark:text-white focus:ring-4 focus:outline-none focus:ring-green-200 dark:focus:ring-green-800 transition-all duration-300 ease-in-out transform hover:scale-105"
+          >
+            <span className="relative px-5 py-2.5 transition-all ease-in duration-75 bg-white dark:bg-gray-900 rounded-md group-hover:bg-opacity-0 flex items-center">
+              <QrCode className="mr-2 h-5 w-5" /> Scan Login QR
+            </span>
+          </button>
+        )}
+
+        {showLoginQrScanner && !loginQrScanned && (
+          <div className="mt-4 p-4 bg-gray-50 rounded-xl shadow-inner border border-gray-100">
+            <p className="text-sm text-gray-600 mb-2">Scan the official Login QR to start.</p>
+            <QrCodeReader onResult={handleLoginQrScanSuccess} onError={handleLoginQrScanError} />
+            <button
+              onClick={() => setShowLoginQrScanner(false)}
+              className="mt-4 w-full bg-red-500 text-white py-2 px-4 rounded-lg font-semibold hover:bg-red-600 transition-colors"
+            >
+              Cancel Scan
+            </button>
+          </div>
+        )}
+
+        {loginQrScanned && isAuthReady && user && (
+          <p className="text-lg text-green-700 font-semibold flex items-center justify-center">
+            <CheckCircle className="mr-2 h-5 w-5" /> Login Successful!
+          </p>
+        )}
+
+        {firebaseError && <p className="text-red-600 mt-4 text-sm">{firebaseError.message}</p>}
+        {message && <MessageBox {...message} onClose={() => setMessage(null)} />}
+      </div>
+    </div>
+  );
+};
+
+const TeamSelection = ({ onSelectTeam }) => {
+  const { db, auth, isAuthReady, user, loading: firebaseLoading } = useFirebase();
+  const [teams, setTeams] = useState([]);
+  const [selectedTeamId, setSelectedTeamId] = useState('');
+  const [loadingTeams, setLoadingTeams] = useState(true);
+  const [loadingSelection, setLoadingSelection] = useState(false);
+  const [message, setMessage] = useState(null);
+
+  const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+  useEffect(() => {
+    if (!db || !isAuthReady) return;
+
+    const fetchTeams = async () => {
+      setLoadingTeams(true);
+      setMessage(null);
+      try {
+        const teamsColRef = collection(db, `artifacts/${appId}/public/data/teams`);
+        const q = query(teamsColRef);
+        const querySnapshot = await getDocs(q);
+        const fetchedTeams = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        setTeams(fetchedTeams);
+        // If user already assigned to a team, pre-select it
+        const userTeam = fetchedTeams.find(team => team.userId === user?.uid);
+        if (userTeam) {
+          setSelectedTeamId(userTeam.id);
+        }
+      } catch (e) {
+        console.error("Error fetching teams:", e);
+        setMessage({ type: 'error', text: "Failed to load teams." });
+      } finally {
+        setLoadingTeams(false);
+      }
+    };
+    fetchTeams();
+  }, [db, isAuthReady, user, appId]);
+
+  const handleSelect = async () => {
+    if (!selectedTeamId || !db || !user?.uid) {
+      setMessage({ type: 'error', text: "Please select a team." });
+      return;
+    }
+
+    setLoadingSelection(true);
+    setMessage(null);
+    try {
+      const teamDocRef = doc(db, `artifacts/${appId}/public/data/teams`, selectedTeamId);
+      const teamDocSnap = await getDoc(teamDocRef);
+
+      if (teamDocSnap.exists()) {
+        const teamData = teamDocSnap.data();
+        if (teamData.userId && teamData.userId !== user.uid) {
+          setMessage({ type: 'error', text: `Team ${teamData.name} is already taken by another player.` });
+          return;
+        }
+
+        // Assign user to the team if not already assigned or if re-selecting their own team
+        await setDoc(teamDocRef, { ...teamData, userId: user.uid }, { merge: true });
+        onSelectTeam(selectedTeamId);
+      } else {
+        setMessage({ type: 'error', text: "Selected team does not exist." });
+      }
+    } catch (e) {
+      console.error("Error selecting team:", e);
+      setMessage({ type: 'error', text: "Failed to select team. Please try again." });
+    } finally {
+      setLoadingSelection(false);
+    }
+  };
+
+  if (firebaseLoading || loadingTeams) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-gray-100">
+        <Loader2 className="h-10 w-10 animate-spin text-green-500" />
+        <p className="ml-3 text-lg text-gray-700">Loading teams...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col items-center justify-center min-h-screen bg-gradient-to-br from-indigo-500 to-purple-600 p-4 text-white font-inter">
+      <div className="bg-white text-gray-800 p-8 rounded-2xl shadow-2xl text-center max-w-md w-full animate-fade-in-down">
+        <h2 className="text-3xl font-extrabold mb-4 text-indigo-700 flex items-center justify-center">
+          <Users className="mr-3" /> Select Your Team
+        </h2>
+        <p className="text-sm mb-4 text-gray-600">Your User ID: <span className="font-mono break-all">{user?.uid}</span></p>
+        <div className="mb-6">
+          <label htmlFor="team-select" className="block text-lg font-medium text-gray-700 mb-2">
+            Choose your team:
+          </label>
+          <select
+            id="team-select"
+            value={selectedTeamId}
+            onChange={(e) => setSelectedTeamId(e.target.value)}
+            className="w-full p-3 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500 bg-white text-gray-900 appearance-none transition-colors duration-200"
+            disabled={loadingSelection}
+          >
+            <option value="">-- Please select --</option>
+            {teams.map((team) => (
+              <option key={team.id} value={team.id} disabled={team.userId && team.userId !== user?.uid}>
+                {team.name} ({team.member1}, {team.member2}) {team.userId && team.userId !== user?.uid && '(Taken)'}
+              </option>
+            ))}
+          </select>
+        </div>
+        <button
+          onClick={handleSelect}
+          disabled={loadingSelection || !selectedTeamId}
+          className="relative inline-flex items-center justify-center p-0.5 mb-2 me-2 overflow-hidden text-sm font-medium text-gray-900 rounded-lg group bg-gradient-to-br from-purple-500 to-indigo-600 group-hover:from-purple-500 group-hover:to-indigo-600 hover:text-white dark:text-white focus:ring-4 focus:outline-none focus:ring-purple-200 dark:focus:ring-purple-800 transition-all duration-300 ease-in-out transform hover:scale-105"
+        >
+          <span className="relative px-5 py-2.5 transition-all ease-in duration-75 bg-white dark:bg-gray-900 rounded-md group-hover:bg-opacity-0 flex items-center">
+            {loadingSelection ? (
+              <>
+                <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Selecting...
+              </>
+            ) : (
+              <>
+                <ArrowRight className="mr-2 h-5 w-5" /> Continue
+              </>
+            )}
+          </span>
+        </button>
+        {message && <MessageBox {...message} onClose={() => setMessage(null)} />}
+      </div>
+    </div>
+  );
+};
+
+const GameScreen = ({ teamId, onSignOut }) => {
+  const { db, auth, user, isAuthReady, loading: firebaseLoading } = useFirebase();
+  const [team, setTeam] = useState(null);
+  const [currentClue, setCurrentClue] = useState(null);
+  const [loadingGame, setLoadingGame] = useState(true);
+  const [scannerActive, setScannerActive] = useState(false);
+  const [message, setMessage] = useState(null);
+  const [showQrReader, setShowQrReader] = useState(false);
+  const [scanResult, setScanResult] = useState(''); // State to hold the scanned QR code content for display/debugging
+
+  const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+  const NUM_CLUES_PER_TEAM = 5;
+
+  // Fetch initial game data and listen for real-time updates
+  useEffect(() => {
+    if (!db || !isAuthReady || !teamId || !user?.uid) return;
+
+    setLoadingGame(true);
+    const teamDocRef = doc(db, `artifacts/${appId}/public/data/teams`, teamId);
+
+    const unsubscribe = onSnapshot(teamDocRef, async (docSnap) => {
+      if (docSnap.exists() && docSnap.data().userId === user.uid) { // Ensure current user owns this team
+        const fetchedTeam = { id: docSnap.id, ...docSnap.data() };
+        setTeam(fetchedTeam);
+
+        // Determine the next clue to display
+        const nextClueIndex = fetchedTeam.currentClueIndex || 0;
+
+        if (fetchedTeam.isCompleted) {
+          // If completed, show coordinator clue
+          const coordinatorClueRef = doc(db, `artifacts/${appId}/public/data/clues`, 'common_coordinator');
+          const coordinatorClueSnap = await getDoc(coordinatorClueRef);
+          if (coordinatorClueSnap.exists()) {
+            setCurrentClue({ ...coordinatorClueSnap.data(), id: coordinatorClueSnap.id });
+          } else {
+            setMessage({ type: 'error', text: "Coordinator clue not found." });
+          }
+        } else if (nextClueIndex < NUM_CLUES_PER_TEAM) {
+          // Fetch the team-specific clue
+          const clueId = `${teamId}_clue${nextClueIndex + 1}`; // e.g., TeamA_clue1
+          const clueDocRef = doc(db, `artifacts/${appId}/public/data/clues`, clueId);
+          const clueDocSnap = await getDoc(clueDocRef);
+          if (clueDocSnap.exists()) {
+            setCurrentClue({ ...clueDocSnap.data(), id: clueDocSnap.id });
+          } else {
+            setMessage({ type: 'error', text: `Clue ${nextClueIndex + 1} for your team not found.` });
+          }
+        } else {
+          // Should not happen if `isCompleted` is handled correctly, but as a fallback
+          setMessage({ type: 'error', text: "Game state error: No more clues but not marked complete." });
+        }
+      } else {
+        setMessage({ type: 'error', text: "Team not found or you are not authorized for this team." });
+        setTeam(null);
+      }
+      setLoadingGame(false);
+    }, (error) => {
+      console.error("Error fetching team data in real-time:", error);
+      setMessage({ type: 'error', text: "Failed to load game progress in real-time." });
+      setLoadingGame(false);
+    });
+
+    return () => unsubscribe();
+  }, [db, isAuthReady, teamId, user?.uid, appId]);
+
+  const handleQrScanSuccess = useCallback(async (decodedText, decodedResult) => {
+    setScannerActive(false);
+    setShowQrReader(false);
+    setScanResult(decodedText);
+    setMessage(null);
+
+    if (!team || !currentClue || !db || !user?.uid) {
+      setMessage({ type: 'error', text: "Game state not ready. Please refresh." });
+      return;
+    }
+
+    // Common login QR is handled by AuthScreen.
+    // Here we handle clue-specific QR codes.
+    if (decodedText === "MULEARN_ONAM_LOGIN_QR") {
+        setMessage({ type: 'info', text: "This is the login QR. You are already logged in!" });
+        return;
+    }
+
+    if (decodedText === currentClue.nextQrCodeId) {
+      // Correct QR code scanned
+      const newClueIndex = team.currentClueIndex + 1;
+      const updatedCompletedClues = [...(team.completedClues || []), currentClue.id];
+      const isGameFinished = newClueIndex >= NUM_CLUES_PER_TEAM;
+
+      const teamDocRef = doc(db, `artifacts/${appId}/public/data/teams`, teamId);
+      try {
+        await setDoc(teamDocRef, {
+          currentClueIndex: newClueIndex,
+          completedClues: updatedCompletedClues,
+          isCompleted: isGameFinished,
+        }, { merge: true });
+
+        if (isGameFinished) {
+          setMessage({ type: 'success', title: 'Congratulations!', text: 'You have completed all clues! Head to the coordinator!' });
+        } else {
+          setMessage({ type: 'success', text: `Clue ${team.currentClueIndex + 1} completed! Get ready for the next one!` });
+        }
+      } catch (e) {
+        console.error("Error updating team progress:", e);
+        setMessage({ type: 'error', text: "Failed to update your progress. Please try again." });
+      }
+    } else {
+      setMessage({ type: 'error', text: `Incorrect QR code. Expected clue for ${currentClue.nextQrCodeId.replace('MULEARN_ONAM_', '').replace('_QR', '')} but scanned: ${decodedText.replace('MULEARN_ONAM_', '')}. Keep looking for the right one!` });
+    }
+  }, [team, currentClue, db, user?.uid, teamId, appId]);
+
+  const handleQrScanError = useCallback((error) => {
+    //setMessage({ type: 'error', text: `QR Scan Error: ${error.message}` });
+    console.warn("QR Scan Error:", error); // Log warnings, not errors for expected camera issues
+  }, []);
+
+  const handleLogout = async () => {
+    try {
+      if (auth) {
+        await signOut(auth);
+      }
+      onSignOut();
+    } catch (e) {
+      console.error("Logout error:", e);
+      setMessage({ type: 'error', text: "Failed to log out." });
+    }
+  };
+
+  if (firebaseLoading || loadingGame || !team || !currentClue) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-gray-100">
+        <Loader2 className="h-10 w-10 animate-spin text-green-500" />
+        <p className="ml-3 text-lg text-gray-700">Loading game data...</p>
+      </div>
+    );
+  }
+
+  const progressPercentage = (team.currentClueIndex / NUM_CLUES_PER_TEAM) * 100;
+
+  return (
+    <div className="flex flex-col items-center justify-start min-h-screen bg-gradient-to-br from-teal-400 to-cyan-500 p-4 text-white font-inter overflow-hidden">
+      <div className="w-full max-w-2xl bg-white text-gray-800 p-6 rounded-2xl shadow-2xl mt-8 animate-fade-in-up">
+        <div className="flex justify-between items-center mb-6 border-b pb-4 border-gray-200">
+          <h2 className="text-3xl font-extrabold text-teal-700 flex items-center">
+            <Award className="mr-3" /> {team.name}
+          </h2>
+          <button
+            onClick={handleLogout}
+            className="flex items-center text-red-600 hover:text-red-800 font-semibold p-2 rounded-lg bg-red-50 hover:bg-red-100 transition-colors"
+          >
+            <LogOut className="mr-2 h-5 w-5" /> Logout
+          </button>
+        </div>
+
+        <div className="mb-6">
+          <p className="text-sm text-gray-600 mb-2 flex items-center">
+            <User className="mr-2 h-4 w-4" />Members: {team.member1}, {team.member2}
+          </p>
+          <p className="text-sm text-gray-600 mb-2">
+            Your User ID: <span className="font-mono break-all text-xs">{user?.uid}</span>
+          </p>
+          <div className="w-full bg-gray-200 rounded-full h-2.5 dark:bg-gray-700 mt-3">
+            <div
+              className="bg-teal-600 h-2.5 rounded-full"
+              style={{ width: `${progressPercentage}%` }}
+            ></div>
+          </div>
+          <p className="text-right text-sm text-gray-600 mt-1">{team.currentClueIndex} / {NUM_CLUES_PER_TEAM} Clues Completed</p>
+        </div>
+
+        <div className="bg-gradient-to-br from-blue-100 to-green-100 p-5 rounded-xl shadow-lg mb-6 text-gray-700">
+          <h3 className="text-2xl font-bold mb-3 text-blue-700 flex items-center">
+            {team.isCompleted ? <CheckCircle className="mr-3 text-green-600" /> : <QrCode className="mr-3 text-blue-600" />}
+            {team.isCompleted ? 'Hunt Completed!' : `Clue ${team.currentClueIndex + 1}`}
+          </h3>
+          <p className="text-lg leading-relaxed">{currentClue.text}</p>
+        </div>
+
+        {!team.isCompleted && (
+          <div className="mt-8 text-center">
+            <button
+              onClick={() => {
+                setShowQrReader(prev => !prev);
+                setScannerActive(prev => !prev);
+              }}
+              className="relative inline-flex items-center justify-center p-0.5 mb-2 me-2 overflow-hidden text-sm font-medium text-gray-900 rounded-lg group bg-gradient-to-br from-pink-500 to-orange-400 group-hover:from-pink-500 group-hover:to-orange-400 hover:text-white dark:text-white focus:ring-4 focus:outline-none focus:ring-pink-200 dark:focus:ring-pink-800 transition-all duration-300 ease-in-out transform hover:scale-105"
+            >
+              <span className="relative px-5 py-2.5 transition-all ease-in duration-75 bg-white dark:bg-gray-900 rounded-md group-hover:bg-opacity-0 flex items-center">
+                <QrCode className="mr-2 h-5 w-5" /> {showQrReader ? 'Hide Scanner' : 'Scan Next QR'}
+              </span>
+            </button>
+
+            {showQrReader && (
+              <div className="mt-4 p-4 bg-gray-50 rounded-xl shadow-inner border border-gray-100">
+                <p className="text-sm text-gray-600 mb-2">Point your camera at the QR code.</p>
+                <QrCodeReader onResult={handleQrScanSuccess} onError={handleQrScanError} />
+                {scanResult && <p className="text-xs text-gray-500 mt-2">Last Scan: <span className="font-mono">{scanResult}</span></p>}
+              </div>
+            )}
+          </div>
+        )}
+
+        {message && <MessageBox {...message} onClose={() => setMessage(null)} />}
+      </div>
+    </div>
+  );
+};
+
+// --- Main App Component ---
+const App = () => {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [selectedTeam, setSelectedTeam] = useState(null);
+  const { loading: firebaseLoading, error: firebaseError, isAuthReady, user: firebaseUser } = useFirebase(); // Renamed user to firebaseUser to avoid conflict
+
+  // Handle initial auth state when Firebase is ready
+  useEffect(() => {
+    // Only set isAuthenticated to true if firebaseUser exists AND the login QR was successfully scanned
+    // We'll rely on the AuthScreen to set loginQrScanned
+    if (isAuthReady && !firebaseLoading && !firebaseError && firebaseUser) {
+      // The onLogin callback from AuthScreen will handle setting isAuthenticated
+      // so this useEffect only ensures that we don't proceed *before* login QR verification
+    }
+  }, [firebaseLoading, firebaseError, isAuthReady, firebaseUser]); // Added firebaseUser to dependencies
+
+  const handleLoginSuccess = useCallback(() => {
+    setIsAuthenticated(true);
+  }, []);
+
+  const handleTeamSelected = useCallback((teamId) => {
+    setSelectedTeam(teamId);
+  }, []);
+
+  const handleSignOut = useCallback(() => {
+    setIsAuthenticated(false);
+    setSelectedTeam(null);
+  }, []);
+
+  if (firebaseLoading || !isAuthReady) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-gray-100">
+        <Loader2 className="h-10 w-10 animate-spin text-gray-500" />
+        <p className="ml-3 text-lg text-gray-700">Initializing app...</p>
+      </div>
+    );
+  }
+
+  if (firebaseError) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-red-100 text-red-800 p-4">
+        <Frown className="h-8 w-8 mr-3" />
+        <p className="text-xl">Error: {firebaseError.message}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="App">
+      {!isAuthenticated && <AuthScreen onLogin={handleLoginSuccess} />}
+      {isAuthenticated && !selectedTeam && <TeamSelection onSelectTeam={handleTeamSelected} />}
+      {isAuthenticated && selectedTeam && <GameScreen teamId={selectedTeam} onSignOut={handleSignOut} />}
+    </div>
+  );
+};
+
+// --- Root Component for Firebase Provider ---
+const RootApp = () => (
+  <FirebaseProvider>
+    <App />
+  </FirebaseProvider>
+);
+
+export default RootApp;
